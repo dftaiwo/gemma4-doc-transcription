@@ -3,7 +3,8 @@ import json
 import os
 import time
 
-import google.generativeai as genai
+from google import genai
+from google.genai import types
 from PIL import Image
 
 from .schemas import TranscriptionResult
@@ -26,7 +27,6 @@ _FORMAT_TO_MIME = {
 
 
 def _extract_json(text: str) -> dict:
-    """Extract the last complete JSON object from text, handling model reasoning preamble."""
     last_brace = text.rfind("}")
     if last_brace == -1:
         raise ValueError(f"No JSON found in model response: {text[:200]}")
@@ -42,15 +42,17 @@ def _extract_json(text: str) -> dict:
 
 
 def transcribe_image(image_bytes: bytes) -> TranscriptionResult:
-    genai.configure(api_key=os.environ["GOOGLE_API_KEY"])
-    model = genai.GenerativeModel("gemma-4-31b-it")
+    client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
 
     fmt = Image.open(io.BytesIO(image_bytes)).format
     mime_type = _FORMAT_TO_MIME.get(fmt, "image/jpeg")
-    image_part = {"mime_type": mime_type, "data": image_bytes}
+    image_part = types.Part.from_bytes(data=image_bytes, mime_type=mime_type)
 
     start = time.time()
-    response = model.generate_content([_PROMPT, image_part])
+    response = client.models.generate_content(
+        model="gemma-4-31b-it",
+        contents=[_PROMPT, image_part],
+    )
     elapsed_ms = int((time.time() - start) * 1000)
 
     data = _extract_json(response.text)

@@ -14,12 +14,12 @@ def _make_jpeg_bytes() -> bytes:
     return buf.getvalue()
 
 
-def _make_mock_model(response_text: str):
+def _make_mock_client(response_text: str):
     mock_response = MagicMock()
     mock_response.text = response_text
-    mock_model = MagicMock()
-    mock_model.generate_content.return_value = mock_response
-    return mock_model
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = mock_response
+    return mock_client
 
 
 def test_transcribe_image_returns_transcription_result():
@@ -28,9 +28,9 @@ def test_transcribe_image_returns_transcription_result():
         "document_type": "printed",
         "confidence": "high",
     })
-    mock_model = _make_mock_model(payload)
+    mock_client = _make_mock_client(payload)
 
-    with patch("app.transcriber.genai.GenerativeModel", return_value=mock_model):
+    with patch("app.transcriber.genai.Client", return_value=mock_client):
         with patch.dict("os.environ", {"GOOGLE_API_KEY": "test-key"}):
             result = transcribe_image(_make_jpeg_bytes())
 
@@ -47,9 +47,9 @@ def test_transcribe_image_handles_handwritten():
         "document_type": "handwritten",
         "confidence": "medium",
     })
-    mock_model = _make_mock_model(payload)
+    mock_client = _make_mock_client(payload)
 
-    with patch("app.transcriber.genai.GenerativeModel", return_value=mock_model):
+    with patch("app.transcriber.genai.Client", return_value=mock_client):
         with patch.dict("os.environ", {"GOOGLE_API_KEY": "test-key"}):
             result = transcribe_image(_make_jpeg_bytes())
 
@@ -63,14 +63,16 @@ def test_transcribe_image_passes_image_to_model():
         "document_type": "printed",
         "confidence": "high",
     })
-    mock_model = _make_mock_model(payload)
+    mock_client = _make_mock_client(payload)
 
-    with patch("app.transcriber.genai.GenerativeModel", return_value=mock_model) as mock_cls:
+    with patch("app.transcriber.genai.Client", return_value=mock_client) as mock_cls:
         with patch.dict("os.environ", {"GOOGLE_API_KEY": "test-key"}):
             transcribe_image(_make_jpeg_bytes())
 
-    mock_cls.assert_called_once_with("gemma-4-31b-it")
-    mock_model.generate_content.assert_called_once()
+    mock_cls.assert_called_once_with(api_key="test-key")
+    mock_client.models.generate_content.assert_called_once()
+    call_kwargs = mock_client.models.generate_content.call_args
+    assert call_kwargs.kwargs["model"] == "gemma-4-31b-it"
 
 
 def test_extract_json_handles_reasoning_preamble():

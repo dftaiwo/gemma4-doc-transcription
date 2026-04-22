@@ -133,17 +133,17 @@ Here is what each section teaches you, and why each design decision was made.
 The notebook's first cell installs everything needed with a single pip command:
 
 ```python
-!pip install -q google-generativeai Pillow requests
+!pip install -q google-genai Pillow requests
 ```
 
-Only three packages are required. `google-generativeai` is the official Python SDK that handles authentication, request serialization, and response parsing for all of Google's generative models including Gemma 4. `Pillow` (imported as `PIL`) gives us image loading and format detection. `requests` is used only for fetching sample images from the GitHub repo so the notebook works without any local files. That is the complete dependency surface.
+Only three packages are required. `google-genai` is the official Python SDK that handles authentication, request serialization, and response parsing for all of Google's generative models including Gemma 4. `Pillow` (imported as `PIL`) gives us image loading and format detection. `requests` is used only for fetching sample images from the GitHub repo so the notebook works without any local files. That is the complete dependency surface.
 
 ### Configuring the API key securely
 
 Hardcoding an API key into a notebook is a security risk — one accidental share and your key is compromised. The notebook uses Colab's built-in Secrets manager instead:
 
 ```python
-import google.generativeai as genai
+from google import genai
 try:
     from google.colab import userdata
     api_key = userdata.get('GOOGLE_API_KEY')
@@ -151,12 +151,11 @@ except ImportError:
     import os
     api_key = os.environ['GOOGLE_API_KEY']
 
-genai.configure(api_key=api_key)
-model = genai.GenerativeModel('gemma-4-31b-it')
+client = genai.Client(api_key=api_key)
 print("Gemma 4 ready!")
 ```
 
-In Colab, click the key icon in the left sidebar, add a secret named `GOOGLE_API_KEY`, and paste your key. The `try/except ImportError` block makes the same notebook work in a local Jupyter environment too — it falls back to reading from an environment variable. The `genai.configure()` call sets the key globally for the session, and `GenerativeModel('gemma-4-31b-it')` creates a model client pointing at the 31-billion-parameter instruction-tuned variant of Gemma 4, which is available on the free AI Studio tier with a 262k token context window.
+In Colab, click the key icon in the left sidebar, add a secret named `GOOGLE_API_KEY`, and paste your key. The `try/except ImportError` block makes the same notebook work in a local Jupyter environment too — it falls back to reading from an environment variable. `genai.Client(api_key=...)` creates an authenticated client using the new `google-genai` SDK — note the import is `from google import genai`, not `import google.generativeai as genai`. The model name is passed per-request rather than at client construction time.
 
 ### Loading and displaying an image
 
@@ -176,7 +175,7 @@ print(f"Image size: {image.size}, mode: {image.mode}")
 display(image)
 ```
 
-One thing that surprises many developers new to the `google-generativeai` SDK is that you do **not** need to manually base64-encode images before sending them. You pass a PIL `Image` object directly into `generate_content`, and the SDK handles serialization for you. This is much more ergonomic than working with raw bytes or data URIs. The notebook fetches images from GitHub raw URLs so everything runs in Colab without uploading any local files.
+One thing that surprises many developers new to the `google-genai` SDK is that you do **not** need to manually base64-encode images before sending them. You can pass a PIL `Image` object directly into `generate_content`, and the SDK handles serialization for you. The notebook fetches images from GitHub raw URLs so everything runs in Colab without uploading any local files.
 
 ### Sending an image to Gemma 4
 
@@ -192,11 +191,14 @@ Return a JSON object with:
 
 Return only valid JSON with no markdown code blocks."""
 
-response = model.generate_content([PROMPT, image])
+response = client.models.generate_content(
+    model="gemma-4-31b-it",
+    contents=[PROMPT, image],
+)
 print(response.text)
 ```
 
-`generate_content` accepts a list. The list is your multimodal prompt: a text instruction followed by a PIL Image. Gemma 4 processes them together — it reads the text instruction and looks at the image simultaneously when generating its response.
+`client.models.generate_content` accepts a `contents` list — your multimodal prompt: a text instruction followed by a PIL Image. Gemma 4 processes them together — it reads the text instruction and looks at the image simultaneously when generating its response.
 
 The prompt design here is deliberate. By asking for JSON output with a fixed schema, we get a response that is always machine-parseable. The `document_type` field tells us whether the document is printed, handwritten, or a mix of both. The `confidence` field gives us a signal-to-noise ratio that downstream logic can use to decide whether to flag a transcription for human review. The final instruction — "Return only valid JSON with no markdown code blocks" — prevents the model from wrapping its output in a ```json ... ``` fence, which would break `json.loads`.
 
@@ -316,7 +318,8 @@ import json
 import os
 import time
 
-import google.generativeai as genai
+from google import genai
+from google.genai import types
 from PIL import Image
 
 from .schemas import TranscriptionResult
@@ -339,7 +342,6 @@ _FORMAT_TO_MIME = {
 
 
 def _extract_json(text: str) -> dict:
-    """Extract the last complete JSON object from text, handling model reasoning preamble."""
     last_brace = text.rfind("}")
     if last_brace == -1:
         raise ValueError(f"No JSON found in model response: {text[:200]}")
@@ -355,15 +357,17 @@ def _extract_json(text: str) -> dict:
 
 
 def transcribe_image(image_bytes: bytes) -> TranscriptionResult:
-    genai.configure(api_key=os.environ["GOOGLE_API_KEY"])
-    model = genai.GenerativeModel("gemma-4-31b-it")
+    client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
 
     fmt = Image.open(io.BytesIO(image_bytes)).format
     mime_type = _FORMAT_TO_MIME.get(fmt, "image/jpeg")
-    image_part = {"mime_type": mime_type, "data": image_bytes}
+    image_part = types.Part.from_bytes(data=image_bytes, mime_type=mime_type)
 
     start = time.time()
-    response = model.generate_content([_PROMPT, image_part])
+    response = client.models.generate_content(
+        model="gemma-4-31b-it",
+        contents=[_PROMPT, image_part],
+    )
     elapsed_ms = int((time.time() - start) * 1000)
 
     data = _extract_json(response.text)
@@ -460,7 +464,7 @@ The test suite covers the transcriber and API routes with mocked model calls, so
 pytest tests/ -v
 ```
 
-The tests mock `genai.GenerativeModel` with `unittest.mock.patch`, meaning they run instantly and require no API key. The test for `test_transcribe_image_passes_image_to_model` explicitly asserts that the model is called with `"gemma-4-31b-it"` — a regression guard against accidentally pointing at the wrong model. Two additional tests verify `_extract_json` handles a reasoning preamble and correctly selects the last JSON block when multiple objects appear in the response.
+The tests mock `genai.Client` with `unittest.mock.patch`, meaning they run instantly and require no API key. The test for `test_transcribe_image_passes_image_to_model` explicitly asserts the client is initialised with the right key and that `generate_content` is called with `model="gemma-4-31b-it"` — a regression guard against accidentally pointing at the wrong model. Two additional tests verify `_extract_json` handles a reasoning preamble and correctly selects the last JSON block when multiple objects appear in the response.
 
 ---
 
@@ -751,7 +755,7 @@ data = _extract_json(response.choices[0].message.content)
 
 ## What's Next
 
-**Swap to Vertex AI.** Google AI Studio is the easiest starting point, but production workloads belong on Vertex AI for enterprise SLAs, VPC isolation, and audit logging. The only change required is the model initialization in `app/transcriber.py` — swap `genai.GenerativeModel` for the Vertex AI SDK's `GenerativeModel` class and update `genai.configure` to use application default credentials. Everything else — the prompt, the JSON parsing, the FastAPI routes — stays exactly the same.
+**Swap to Vertex AI.** Google AI Studio is the easiest starting point, but production workloads belong on Vertex AI for enterprise SLAs, VPC isolation, and audit logging. The `google-genai` SDK supports both: pass `vertexai=True` to `genai.Client(vertexai=True, project=..., location=...)` and the same `client.models.generate_content` call routes to Vertex AI instead of AI Studio. Everything else — the prompt, the JSON parsing, the FastAPI routes — stays exactly the same.
 
 **Add a batch processing endpoint.** The current `/transcribe` endpoint handles one image per request. A `/transcribe/batch` endpoint that accepts a ZIP archive or a list of image URLs would let clients submit entire invoice folders in a single call. Python's `asyncio.gather` makes it straightforward to fan out multiple `transcribe_image` calls concurrently while respecting rate limits with a semaphore.
 
@@ -912,10 +916,10 @@ No tutorial is complete without the debugging war stories. Here are the four thi
 I started the project targeting `gemma-4-9b-it`. Seemed reasonable — 9B is a common mid-size checkpoint for the Gemma family. Every single API call returned a 404. There is no published list of available model IDs in the docs, so I had to enumerate them at runtime:
 
 ```python
-import google.generativeai as genai
-genai.configure(api_key=os.environ["GOOGLE_API_KEY"])
-for m in genai.list_models():
-    if "gemma-4" in m.name and "generateContent" in m.supported_generation_methods:
+from google import genai
+client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
+for m in client.models.list():
+    if "gemma-4" in m.name:
         print(m.name)
 ```
 
@@ -987,16 +991,36 @@ load_dotenv()  # must come before importing transcriber
 
 Python loads modules at import time. If `transcriber.py` reads `os.environ["GOOGLE_API_KEY"]` at import, and `load_dotenv()` has not yet run, the variable is not there. Order matters.
 
-### 4. The `google-generativeai` library is deprecated
+### 4. The SDK was deprecated mid-build
 
-Every call to `genai.GenerativeModel(...)` prints a `FutureWarning`:
+I started the project using `google-generativeai` — the package that appears in most Google AI Studio quickstart examples. Midway through, every API call began producing this error:
 
 ```
-FutureWarning: The `google.generativeai` module is deprecated.
-Migrate to `google.genai` (the new Google Gen AI SDK).
+All support for the `google.generativeai` package has ended. It will no longer
+be receiving updates or bug fixes. Please switch to the `google.genai` package
+as soon as possible.
 ```
 
-The old `google-generativeai` package still works today, but Google is migrating everything to the new `google-genai` SDK. The new SDK has a different client interface — `genai.Client(api_key=...)` rather than module-level `genai.configure()`. For a greenfield project in 2025 you should use `google-genai`. This tutorial uses the old SDK because it matches the AI Studio quickstart examples and the migration docs are still catching up — but expect to update your imports when the old package eventually reaches end-of-life.
+Google sunset the old package and replaced it with `google-genai`. The new SDK has a meaningfully different interface: instead of module-level configuration with `genai.configure()` and `genai.GenerativeModel(...)`, you create an explicit client instance and pass the model name per-request:
+
+```python
+# Old (no longer works)
+import google.generativeai as genai
+genai.configure(api_key=api_key)
+model = genai.GenerativeModel("gemma-4-31b-it")
+response = model.generate_content([prompt, image_part])
+
+# New (google-genai)
+from google import genai
+from google.genai import types
+client = genai.Client(api_key=api_key)
+response = client.models.generate_content(
+    model="gemma-4-31b-it",
+    contents=[prompt, types.Part.from_bytes(data=image_bytes, mime_type=mime_type)],
+)
+```
+
+Note the import: `from google import genai` — not `import google.generativeai`. The package name on PyPI also changed: `pip install google-genai`, not `google-generativeai`. The tutorial and repo have been updated to use the new SDK throughout.
 
 ---
 
